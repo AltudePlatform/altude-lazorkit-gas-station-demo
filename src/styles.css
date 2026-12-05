@@ -1,0 +1,51 @@
+:root { color-scheme: dark; font-family: 'Segoe UI', sans-serif; color: #efefef; background: #071922; --muted: #9fafb8; --line: #28414d; --accent: #b8defa; --panel: #0c212c; }
+* { box-sizing: border-box; }
+body { margin: 0; min-width: 300px; }
+.console { width: min(1120px, calc(100% - 44px)); margin: 0 auto; padding-bottom: 48px; }
+.masthead { display: flex; align-items: center; gap: .75rem; min-height: 65px; border-bottom: 1px solid var(--line); font-weight: 650; }
+.mark { display: grid; place-items: center; width: 29px; height: 29px; border: 1px solid var(--accent); color: var(--accent); font-weight: 800; }
+.live { margin-left: auto; font-size: .73rem; font-family: ui-monospace, monospace; color: var(--accent); border: 1px solid var(--line); padding: .36rem .6rem; white-space: nowrap; }
+.intro { padding: clamp(42px, 8vw, 88px) 0 34px; }
+.eyebrow, .step-number { color: var(--accent); font: 600 .72rem/1.35 ui-monospace, monospace; letter-spacing: .12em; text-transform: uppercase; }
+h1 { margin: .2em 0; font-weight: 760; font-size: clamp(3.1rem, 9.5vw, 7rem); line-height: .87; letter-spacing: -.075em; }
+h1 span { color: var(--accent); }
+h2 { font-size: 1.18rem; margin: 0 0 .45rem; }
+p { margin: 0 0 1rem; color: var(--muted); line-height: 1.55; }
+.intro > p:last-child { max-width: 46ch; }
+.panel { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 22px; min-width: 0; }
+.connection { display: flex; align-items: center; justify-content: space-between; gap: 1rem; flex-wrap: wrap; }
+.connection p { margin: 0; }
+.binding { display: grid; align-items: center; gap: 1rem; grid-template-columns: minmax(0, 1fr) minmax(0, 2fr) auto; }
+.binding strong, .binding code { display: block; margin-top: .32rem; }
+.wallets { display: grid; grid-template-columns: 1fr 1fr; gap: 1.3rem; padding-top: 20px; margin-top: 20px; border-top: 1px solid var(--line); }
+.wallets code { display: block; }
+code { overflow-wrap: anywhere; color: var(--accent); font: .82rem ui-monospace, monospace; }
+.feedback:not(:empty) { padding-top: 1rem; }
+.steps { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; margin-top: 14px; }
+.step { display: flex; flex-direction: column; align-items: flex-start; }
+.step h2 { margin-top: .55rem; }
+.step > button { margin-top: auto; }
+.step-number { border-bottom: 1px solid var(--line); width: 100%; padding-bottom: .6rem; }
+.swap { grid-column: 1 / -1; }
+label { display: block; width: 100%; margin-bottom: .9rem; color: #e1e9ed; font-size: .87rem; font-weight: 600; }
+input, textarea { display: block; width: 100%; margin-top: .35rem; padding: .65rem; background: #071922; color: #efefef; border: 1px solid var(--line); border-radius: 4px; font: .85rem ui-monospace, monospace; }
+textarea { resize: vertical; }
+input::placeholder, textarea::placeholder { color: #8299a5; }
+button { color: #071922; background: var(--accent); border: 1px solid var(--accent); border-radius: 5px; padding: .55rem .85rem; font: 650 .88rem/1.5 inherit; font-family: inherit; font-weight: 650; cursor: pointer; }
+button.secondary { color: var(--accent); background: transparent; border-color: #668899; }
+button:disabled, input:disabled, textarea:disabled { opacity: .6; cursor: not-allowed; }
+:focus-visible { outline: 2px solid #04b8eb; outline-offset: 3px; }
+.notice { border-left: 2px solid var(--accent); padding-left: .65rem; }
+details { width: 100%; border: 1px solid var(--line); padding: .7rem; margin-bottom: 1rem; }
+summary { cursor: pointer; color: var(--accent); }
+details p { margin-top: .65rem; }
+.activity { margin-top: 14px; }
+.activity ol { margin: 0; padding: 0; list-style: none; }
+.activity li { border-top: 1px solid var(--line); padding: .6rem 0; }
+.activity li strong { text-transform: capitalize; }
+.activity li span { color: var(--muted); font: .78rem ui-monospace, monospace; margin-left: .45rem; }
+.activity p { margin-bottom: .25rem; white-space: pre-line; }
+.error { color: #ffb8b8; }
+.expected { color: #87ca9d; }
+a { color: var(--accent); }
+@media (max-width: 680px) { .steps, .wallets, .binding { grid-template-columns: 1fr; } .binding button { justify-self: start; } .console { width: calc(100% - 24px); } .panel { padding: 16px; } }
