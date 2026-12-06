@@ -3,9 +3,9 @@ import { test } from 'node:test'
 import { LazorKitClient, serializeDeferredPayload } from '@lazorkit/sdk-legacy'
 import { TOKEN_PROGRAM_ID, getAssociatedTokenAddressSync, decodeInitializeAccount3Instruction,
   decodeSetAuthorityInstruction, decodeTransferCheckedInstruction, AuthorityType } from '@solana/spl-token'
-import { Keypair, PublicKey, Transaction, TransactionMessage, VersionedTransaction, type Connection } from '@solana/web3.js'
+import { Keypair, PublicKey, SystemInstruction, Transaction, TransactionMessage, VersionedTransaction, type Connection } from '@solana/web3.js'
 import { classifyReply } from '../src/api'
-import { buildCreate, buildSend, buildSwapProbe, parseAmount } from '../src/transactions'
+import { buildCreate, buildSend, buildSwapProbe, buildVaultSolTransfer, buildVaultTransfer, parseAmount } from '../src/transactions'
 import { assertUnsignedSwapProbe, LAZORKIT } from '../src/swap-wire'
 
 const payer = Keypair.generate()
@@ -64,6 +64,30 @@ test('send creates only the vault ATA and transfers the exact amount from the fu
   assert.ok(tx.verifySignatures(false))
   await assert.rejects(buildSend(fundedRpc, payer.publicKey, owner.publicKey, funding, source, mint, vault, '5.01'), /Fund the source/)
   assert.throws(() => parseAmount('1e-3', 6), /positive amount/)
+})
+
+test('vault send uses the vault as SPL authority and its funded canonical source', async () => {
+  const from = getAssociatedTokenAddressSync(mint, vault, true)
+  const to = getAssociatedTokenAddressSync(mint, owner.publicKey)
+  const fromData = Buffer.from(sourceData)
+  vault.toBuffer().copy(fromData, 32)
+  const connection = { getAccountInfo: async (key: PublicKey) => ({ owner: TOKEN_PROGRAM_ID,
+    data: key.equals(mint) ? mintData : key.equals(from) ? fromData : sourceData }) } as unknown as Connection
+  const send = decodeTransferCheckedInstruction(await buildVaultTransfer(connection, vault, owner.publicKey, mint, '0.01'))
+  assert.ok(send.keys.source.pubkey.equals(from))
+  assert.ok(send.keys.destination.pubkey.equals(to))
+  assert.ok(send.keys.owner.pubkey.equals(vault))
+  assert.equal(send.data.amount, 10_000n)
+  await assert.rejects(buildVaultTransfer(connection, vault, owner.publicKey, mint, '5.01'), /Fund the Lazorkit vault/)
+})
+
+test('native vault send passes a regular SOL transfer to Lazorkit', () => {
+  const ix = buildVaultSolTransfer(vault, owner.publicKey, '0.001')
+  assert.deepEqual(SystemInstruction.decodeTransfer(ix), {
+    fromPubkey: vault, toPubkey: owner.publicKey, lamports: 1_000_000n,
+  })
+  assert.throws(() => buildVaultSolTransfer(vault, vault, '0.001'), /recipient/)
+  assert.throws(() => buildVaultSolTransfer(vault, owner.publicKey, '0.0000000001'), /9 decimals/)
 })
 
 test('swap probe uses the finalized refund address and fresh blockhash without a payer signature', async () => {

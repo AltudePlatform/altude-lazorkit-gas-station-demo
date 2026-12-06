@@ -1,4 +1,5 @@
 import type { IncomingMessage, ServerResponse } from 'node:http'
+import { TLSSocket } from 'node:tls'
 import { PublicKey } from '@solana/web3.js'
 import { assertUnsignedSwapProbe } from '../src/swap-wire'
 
@@ -10,6 +11,7 @@ const rpcMethods: Record<string, true> = {
   getProgramAccounts: true, getSignatureStatuses: true, getSignaturesForAddress: true, getSlot: true,
   getTokenAccountBalance: true, getTokenAccountsByOwner: true, getTransaction: true, isBlockhashValid: true, simulateTransaction: true,
 }
+const paymasterMethods = new Set(['getPayerSigner', 'getBlockhash', 'signAndSendTransaction'])
 const submission: Record<string, string> = {
   '/demo/create': '/api/Account/create/cluster-bound',
   '/demo/send': '/api/Transaction/send/cluster-bound',
@@ -52,8 +54,10 @@ function reply(res: ServerResponse, status: number, data: unknown) {
 }
 
 function isLoopback(req: IncomingMessage) {
-  return /^(localhost|127\.0\.0\.1|\[::1\])(?::\d+)?$/i.test(req.headers.host ?? '') &&
-    (!req.headers.origin || req.headers.origin === `http://${req.headers.host}`) &&
+  const scheme = req.socket instanceof TLSSocket && req.socket.encrypted ? 'https' : 'http'
+  const host = req.headers[':authority'] ?? req.headers.host
+  return typeof host === 'string' && /^(localhost|127\.0\.0\.1|\[::1\])(?::\d+)?$/i.test(host) &&
+    (!req.headers.origin || req.headers.origin === `${scheme}://${host}`) &&
     req.headers['sec-fetch-site'] !== 'cross-site'
 }
 
@@ -92,7 +96,9 @@ export function createDemoProxy(apiKey: string, upstream: typeof fetch = fetch) 
     if (!url.pathname.startsWith('/demo/')) return next()
     try {
       if (!isLoopback(req)) throw new ProxyError(403, 'The demo proxy is localhost only.')
-      if (url.pathname !== '/demo/rpc' && req.headers['x-altude-demo'] !== '1') {
+      if (url.pathname !== '/demo/rpc' &&
+        !(url.pathname === '/demo/kora' && req.headers['x-api-key'] === 'local-demo') &&
+        req.headers['x-altude-demo'] !== '1') {
         throw new ProxyError(403, 'Missing the local demo request header.')
       }
       if (url.pathname === '/demo/config' && req.method === 'GET') {
@@ -114,6 +120,45 @@ export function createDemoProxy(apiKey: string, upstream: typeof fetch = fetch) 
         if (response.status === 401 || response.status === 403) cached = undefined
         res.writeHead(response.status, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' })
         return res.end((await response.text()).replaceAll(binding.token, '[redacted]'))
+      }
+      if (url.pathname === '/demo/kora' && req.method === 'POST') {
+        const body = await jsonBody(req)
+        if (body?.jsonrpc !== '2.0' || !paymasterMethods.has(body.method)) {
+          throw new ProxyError(400, 'Unsupported Lazorkit paymaster request.')
+        }
+        let binding: ClusterCredentials
+        try { binding = await getConfig(true) } catch (error) {
+          if (error instanceof ProxyError) throw error
+          throw new ProxyError(502, `Altude transaction config could not be read before ${body.method}; the paymaster request was not forwarded.`)
+        }
+        if (binding.network !== 'devnet' || url.searchParams.get('cluster') !== String(binding.clusterId) ||
+          url.searchParams.get('payer') !== binding.feePayer) {
+          throw new ProxyError(409, 'Devnet cluster or payer changed. Reconnect Altude before continuing.')
+        }
+        const failure = body.method === 'signAndSendTransaction'
+          ? 'Check Devnet before trying again; the submission outcome may be unknown.'
+          : 'No transaction was submitted by this request.'
+        let response: Response
+        let text: string
+        try {
+          response = await call(`${API}/api/paymaster/kora`, { method: 'POST', headers: {
+            'X-API-Key': apiKey, 'Content-Type': 'application/json',
+          }, body: JSON.stringify(body) })
+          if (response.status === 404) throw new ProxyError(404, 'Altude Devnet paymaster is disabled or this key is not enrolled.')
+          text = (await response.text()).replaceAll(apiKey, '[redacted]').replaceAll(binding.token, '[redacted]')
+        } catch (error) {
+          if (error instanceof ProxyError) throw error
+          throw new ProxyError(502, `Altude paymaster ${body.method} did not return a readable response. ${failure}`)
+        }
+        let envelope
+        try { envelope = JSON.parse(text) } catch {
+          throw new ProxyError(response.ok ? 502 : response.status, `Altude paymaster ${body.method} returned HTTP ${response.status} without JSON. ${failure}`)
+        }
+        if (body.method === 'getPayerSigner' && envelope.result &&
+          (envelope.result.signer_address !== binding.feePayer || envelope.result.payment_address !== binding.feePayer)) {
+          throw new ProxyError(409, 'The paymaster returned an unexpected payer.')
+        }
+        return reply(res, response.status, envelope)
       }
       const target = Object.hasOwn(submission, url.pathname) ? submission[url.pathname] : undefined
       if (!target || req.method !== 'POST') throw new ProxyError(404, 'Unknown demo route.')

@@ -1,27 +1,39 @@
 # Lazorkit · Altude Gas Station demo
 
-A localhost-only test console for the production Altude API (`https://api.altude.so`). Use a dedicated test key, a low-balance Phantom wallet and a Lazorkit passkey wallet. Nothing is submitted on page load. The demo never retries a submission or simulates success.
+A localhost-only test console for the deployed Altude API (https://api.altude.so). Use a dedicated Devnet key for sponsored passkey enrollment and vault sends. Nothing is submitted on page load. The demo does not retry itself; the Lazorkit SDK can retry the same transaction bytes.
 
 ## Run
 
-Requires Node 22.12+ and a browser with the Phantom extension and passkeys enabled.
+Requires Node.js 22.12+, a browser with passkeys enabled, and the .NET SDK for the certificate command below. Phantom is optional and only needed for the separate token funding flow.
 
 ```sh
 npm ci
 cp .env.example .env.local
+dotnet dev-certs https --trust --format Pem --no-password --export-path .env.localhost.pem
 npm run dev
 ```
 
-Set `ALTUDE_API_KEY` and the public Lazorkit portal/paymaster URLs for the **same network** in `.env.local`; restart Vite after editing. Use the portal that originally enrolled a returning passkey. Set `VITE_LAZORKIT_V1_PAYMASTER_URL` if the existing v1 wallet uses a separate paymaster. Open [localhost:5000](http://localhost:5000). Don't expose the Vite server publicly or place the key in a `VITE_` variable. The local proxy keeps the key and RPC JWT server-side and uses only the cluster, RPC endpoint, and payer returned by Altude. If production hasn't deployed the cluster-ID/cluster-bound API contract, the demo stops rather than falling back to unbound create/send.
+For passkeys, open [https://localhost:5000](https://localhost:5000). Approve the OS trust prompt only for your localhost development certificate. The localhost certificate and private key are ignored by Git. Never bypass a certificate warning. Chromium requires a secure top-level page for the embedded portal, even though a top-level localhost page can itself use WebAuthn.
 
-## Production test sequence
+Set `ALTUDE_API_KEY` in `.env.local` and restart Vite after editing. Devnet uses Gas Station via the local proxy. Use the portal that originally enrolled a returning passkey; the default is `https://portal.lazor.sh`. The separate Mainnet validation probe needs the provider URLs listed in `.env.example`. Don't expose the Vite server publicly or put the key in a `VITE_` variable. The proxy keeps the key and RPC JWT server-side and checks the cluster and fee payer before submission.
 
-1. **Connect.** Select **Connect production API** and verify the cluster ID and fee payer. Connect a Lazorkit wallet and a separate Phantom test signer. Use the Lazorkit **vault** as the receive address, not the wallet PDA. Lazorkit connection/enrollment uses the configured Lazorkit paymaster, not Altude.
+## Sponsored Devnet passkey flow
+
+1. Create a dedicated Devnet key and ask Altude to enable Lazorkit sponsorship for it. Select **Connect production API** and verify that the displayed cluster is Devnet.
+2. Select **Create or connect passkey wallet**, then create a Lazorkit v2 wallet or reconnect an existing one. Use the displayed **vault address**, not the wallet address, to receive funds.
+3. Fund the vault with Devnet SOL. In **Send from the vault**, select **Native SOL**, enter a small amount such as `0.001`, and enter a Devnet recipient address you control. Select **Approve vault send** and approve the passkey prompt. Gas Station pays the network fee; the vault supplies the SOL being sent.
+4. Use the transaction link to confirm that the send finalized without error, the recipient received the expected amount, and Altude was the fee payer. If submission is uncertain, check Devnet before trying again.
+
+To send an **SPL token** instead, use the test mint from the funding panel. The vault and recipient need existing associated token accounts for that mint. The optional Phantom flow below funds the vault; it is not a passkey-authorized spend.
+
+## Optional Phantom funding and Mainnet validation
+
+1. **Connect.** Select **Connect production API** and verify the cluster and fee payer. Connect Lazorkit and a separate Phantom test signer. For Mainnet, Lazorkit enrollment uses the configured Lazorkit fee payer, not Gas Station.
 2. **Create account.** Enter a standard SPL Token mint on that cluster. Approve with Phantom and confirm the account-creation signature before funding the displayed source account. Altude sponsors the account and retains its close authority; Phantom owns the tokens. This creates a token account, not a Lazorkit wallet.
 3. **Send.** Fund the source with a small amount of the same mint. Enter the amount, verify the connected vault, and approve with Phantom. Altude relays the transfer to the vault’s associated token account and can create that destination if missing. The existing Altude create/send endpoints do not accept Lazorkit-wrapped instructions; this is a sponsored transfer **into** Lazorkit, not a passkey-authorized spend from it.
-4. **Validate swap.** Requires an **existing mainnet Lazorkit v1 wallet**, a usable v1 deployment/paymaster, and the reviewed API build from [PR #390](https://github.com/AltudePlatform/Altude-Platform-API/pull/390) deployed to production. New Lazorkit wallets may be v2; those can receive tokens but cannot use this probe. Choose a reviewed single-step Raydium CLMM v2 or Byreal v3 Jupiter route with the vault as the transfer authority and existing token accounts. Paste the Jupiter `swap-instructions` JSON and explicitly authorize with Lazorkit, or paste a fresh v1 `authorizeDeferred` payload and its lookup table addresses. Creating the authorization submits TX1 through Lazorkit and can incur rent. Wait for finalized TX1; then select **Send validation probe** to build unsigned TX2 with the Altude fee payer and a fresh blockhash. The demo never calls Lazorkit `executeDeferred`.
+4. **Validate swap (Mainnet only).** This existing probe requires a compatible Lazorkit v1 wallet and its configured fee payer. It submits an unsigned deferred-execution probe to Gas Station for validation, not a sponsored swap. Creating a new Lazorkit authorization separately can incur rent.
 
-Expected after the validation-only build is deployed: **HTTP 400 / `lazorkit_fee_risk_unapproved`** and no signature. Other errors, and any apparent swap acceptance, are not a pass. The demo cannot make a currently retired protocol execute or make Jupiter return a compatible route. Keep [#386](https://github.com/AltudePlatform/Altude-Platform-API/issues/386) open; this is not sponsorship enablement. Don't reuse historical signatures or blindly resubmit a timed-out request. Keep the dedicated key's cluster unchanged during testing: create/send enforce the cluster ID server-side; the swap endpoint does not accept a cluster-ID precondition, so the demo checks fresh config immediately before forwarding.
+The expected validation result is **HTTP 400 / `lazorkit_fee_risk_unapproved`** with no execution signature. Keep the dedicated key's cluster unchanged during testing. The demo checks fresh configuration before forwarding submissions.
 
 ## Local checks
 
