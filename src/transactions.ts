@@ -76,6 +76,27 @@ export async function buildSend(connection: Connection, payer: PublicKey, owner:
     sendInstructions(payer, owner, source, mint, vault, units, mintState.decimals, !destinationState))
 }
 
+export function buildVaultSolTransfer(vault: PublicKey, recipient: PublicKey, amount: string) {
+  if (vault.equals(recipient)) throw new Error('Choose a recipient other than the connected vault.')
+  return SystemProgram.transfer({ fromPubkey: vault, toPubkey: recipient, lamports: parseAmount(amount, 9) })
+}
+
+export async function buildVaultTransfer(connection: Connection, vault: PublicKey, recipient: PublicKey, mint: PublicKey, amount: string) {
+  const source = getAssociatedTokenAddressSync(mint, vault, true)
+  const destination = getAssociatedTokenAddressSync(mint, recipient, true)
+  if (source.equals(destination)) throw new Error('Choose a recipient other than the connected vault.')
+  const [mintState, sourceState, destinationState] = await Promise.all([
+    getMint(connection, mint), getAccount(connection, source), getAccount(connection, destination),
+  ])
+  const units = parseAmount(amount, mintState.decimals)
+  if (!sourceState.owner.equals(vault) || !sourceState.mint.equals(mint) ||
+    !destinationState.owner.equals(recipient) || !destinationState.mint.equals(mint)) {
+    throw new Error('Both associated token accounts must match the selected mint and owner.')
+  }
+  if (units > sourceState.amount) throw new Error('Fund the Lazorkit vault before sending this amount.')
+  return createTransferCheckedInstruction(source, mint, destination, vault, units, mintState.decimals)
+}
+
 export function lookupKeys(text: string) {
   const values = text.trim().split(/[\s,]+/).filter(Boolean)
   if (values.length > 16 || new Set(values).size !== values.length) throw new Error('Enter no more than 16 distinct lookup table addresses.')

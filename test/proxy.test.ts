@@ -14,14 +14,20 @@ const rpcUrl = 'https://rpc.example.test/'
 
 test('local proxy binds writes, preserves rejection codes and keeps credentials out of the browser', async () => {
   let clusterId = 7
+  let network = 'MainNet'
+  let unavailable = false
   const calls: Array<{ url: string; headers: Headers; body: Record<string, unknown> }> = []
   const upstream: typeof fetch = async (input, init) => {
     const url = String(input)
     calls.push({ url, headers: new Headers(init?.headers), body: JSON.parse(String(init?.body ?? '{}')) })
     if (url.endsWith('/config')) return Response.json({ FeePayer: feePayer.toBase58(), SolanaClusterId: clusterId,
-      RpcEnvironment: 'MainNet', RpcUrl: rpcUrl, Token: token, TokenExpiration: new Date(Date.now() + 60_000).toISOString() })
+      RpcEnvironment: network, RpcUrl: rpcUrl, Token: token, TokenExpiration: new Date(Date.now() + 60_000).toISOString() })
     if (url === rpcUrl) return Response.json({ jsonrpc: '2.0', id: 1, result: 123 })
     if (url.endsWith('/swap')) return Response.json({ Errors: [{ Code: 'lazorkit_fee_risk_unapproved' }] }, { status: 400 })
+    if (url.endsWith('/api/paymaster/kora') && unavailable) return new Response('<html>unavailable</html>', { status: 503 })
+    if (url.endsWith('/api/paymaster/kora')) return Response.json({ jsonrpc: '2.0', id: 1, result: {
+      signer_address: feePayer.toBase58(), payment_address: feePayer.toBase58(),
+    } })
     return Response.json({ Signature: '2'.repeat(88), Status: 'Queued' })
   }
   const proxy = createDemoProxy(apiKey, upstream)
@@ -43,6 +49,9 @@ test('local proxy binds writes, preserves rejection codes and keeps credentials 
     assert.equal((await post('rpc?cluster=7', { jsonrpc: '2.0', method: 'sendTransaction' })).status, 400)
     const request = { ...config, wire: 'AQ==' }
     assert.equal((await post('create', request, 'https://unrelated.example')).status, 403)
+    const wrongScheme = new URL(base)
+    wrongScheme.protocol = 'https:'
+    assert.equal((await post('create', request, wrongScheme.origin)).status, 403)
     for (const [action, endpoint] of [['create', '/api/Account/create/cluster-bound'], ['send', '/api/Transaction/send/cluster-bound']]) {
       assert.equal((await post(action, request)).status, 200)
       assert.ok(calls.at(-1)?.url.endsWith(endpoint))
@@ -55,6 +64,24 @@ test('local proxy binds writes, preserves rejection codes and keeps credentials 
     assert.equal(swap.status, 400)
     assert.deepEqual(await swap.json(), { Errors: [{ Code: 'lazorkit_fee_risk_unapproved' }] })
     assert.equal('ExpectedSolanaClusterId' in (calls.at(-1)?.body ?? {}), false)
+    const paymaster = 'kora?cluster=7&payer=' + feePayer.toBase58()
+    const discovery = { jsonrpc: '2.0', id: 1, method: 'getPayerSigner', params: [] }
+    const sdkRequest = (path: string, body: unknown) => fetch(base + '/' + path, { method: 'POST',
+      headers: { 'x-api-key': 'local-demo', 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
+    assert.equal((await sdkRequest(paymaster, discovery)).status, 409)
+    network = 'DevNet'
+    assert.equal((await sdkRequest(paymaster, { ...discovery, method: 'signTransaction' })).status, 400)
+    assert.equal((await sdkRequest('kora?cluster=8&payer=' + feePayer.toBase58(), discovery)).status, 409)
+    const discovered = await sdkRequest(paymaster, discovery)
+    assert.equal(discovered.status, 200)
+    assert.deepEqual((await discovered.json()).result, { signer_address: feePayer.toBase58(), payment_address: feePayer.toBase58() })
+    assert.equal(calls.at(-1)?.url, 'https://api.altude.so/api/paymaster/kora')
+    assert.equal(calls.at(-1)?.headers.get('X-API-Key'), apiKey)
+    assert.deepEqual(calls.at(-1)?.body, discovery)
+    unavailable = true
+    const failed = await sdkRequest(paymaster, { ...discovery, method: 'signAndSendTransaction' })
+    assert.equal(failed.status, 503)
+    assert.match((await failed.json()).Message, /signAndSendTransaction.*HTTP 503.*outcome may be unknown/)
     clusterId = 9
     assert.equal((await post('send', request)).status, 409)
     assert.ok(calls.at(-1)?.url.endsWith('/config'))

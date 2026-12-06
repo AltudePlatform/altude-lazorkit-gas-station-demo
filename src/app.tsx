@@ -1,13 +1,13 @@
-import { LazorkitProvider, useWallet } from '@lazorkit/wallet'
+import { LazorkitProvider, PaymasterError, useWallet } from '@lazorkit/wallet'
 import { Connection, PublicKey } from '@solana/web3.js'
 import { useMemo, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { connectAltude, explorer, submit, type Binding, type Operation, type Outcome } from './api'
-import { buildCreate, buildSend, buildSwapProbe, lookupKeys, parseJupiterInstructions, type FundingWallet } from './transactions'
+import { buildCreate, buildSend, buildSwapProbe, buildVaultSolTransfer, buildVaultTransfer, lookupKeys, parseJupiterInstructions, type FundingWallet } from './transactions'
 import './styles.css'
 
 declare global { interface Window { phantom?: { solana?: FundingWallet } } }
-const portal = import.meta.env.VITE_LAZORKIT_PORTAL_URL?.trim()
+const portal = import.meta.env.VITE_LAZORKIT_PORTAL_URL?.trim() || 'https://portal.lazor.sh'
 const paymaster = import.meta.env.VITE_LAZORKIT_PAYMASTER_URL?.trim()
 const v1Paymaster = import.meta.env.VITE_LAZORKIT_V1_PAYMASTER_URL?.trim()
 const isHttps = (value: string | undefined) => { try { return value && new URL(value).protocol === 'https:' } catch { return false } }
@@ -26,7 +26,7 @@ function App() {
   return <main className="console">
     <header className="masthead"><span className="mark" aria-hidden="true">A</span><span>Altude / Gas Station</span><span className="live">Production API</span></header>
     <section className="intro"><p className="eyebrow">Integration console / 01–03</p><h1>Lazorkit<br />relay lab<span>.</span></h1>
-      <p>Connect a Lazorkit vault. Create and fund a test account, send tokens into the vault, then probe Altude’s deferred-swap validator.</p></section>
+      <p>On Devnet, enroll a passkey wallet and send from its vault through Altude. On Mainnet, build a validation-only Lazorkit v1 swap probe.</p></section>
     {!binding ? <section className="panel connection"><div><h2>Connect Altude</h2><p>The local server uses your test API key. It never sends that key to the browser.</p></div>
       <button onClick={connect} disabled={busy}>{busy ? 'Connecting…' : 'Connect production API'}</button>
       {error && <p className="error" role="alert">{error}</p>}</section>
@@ -36,12 +36,16 @@ function App() {
 
 function Connected({ binding, reset }: { binding: Binding; reset: () => void }) {
   const rpcUrl = new URL(`/demo/rpc?cluster=${binding.clusterId}`, location.origin).href
-  if (!isHttps(portal) || !isHttps(paymaster) || (v1Paymaster && !isHttps(v1Paymaster))) {
+  const koraUrl = new URL('/demo/kora', location.origin)
+  koraUrl.search = new URLSearchParams({ cluster: String(binding.clusterId), payer: binding.feePayer }).toString()
+  const devnet = binding.network === 'devnet'
+  if (!isHttps(portal) || (!devnet && (!isHttps(paymaster) || (v1Paymaster && !isHttps(v1Paymaster))))) {
     return <section className="panel"><BindingBar binding={binding} reset={reset} /><p role="alert" className="error">Set the Lazorkit HTTPS portal and paymaster URLs in <code>.env.local</code>, then restart the demo.</p></section>
   }
-  return <LazorkitProvider rpcUrl={rpcUrl} cluster={binding.network} portalUrl={portal} paymasterConfig={{ paymasterUrl: paymaster! }}
-    v1PaymasterConfig={v1Paymaster ? { paymasterUrl: v1Paymaster } : undefined} keyStorage="memory">
-    <Operations binding={binding} rpcUrl={rpcUrl} reset={reset} />
+  return <LazorkitProvider rpcUrl={rpcUrl} cluster={binding.network} portalUrl={portal}
+    paymasterConfig={devnet ? { paymasterUrl: koraUrl.href, apiKey: 'local-demo' } : { paymasterUrl: paymaster! }}
+    v1PaymasterConfig={!devnet && v1Paymaster ? { paymasterUrl: v1Paymaster } : undefined} keyStorage="memory">
+    <Operations binding={binding} rpcUrl={rpcUrl} koraUrl={devnet ? koraUrl.href : undefined} reset={reset} />
   </LazorkitProvider>
 }
 
@@ -51,7 +55,7 @@ function BindingBar({ binding, reset, disabled = false }: { binding: Binding; re
     <button className="secondary" onClick={reset} disabled={disabled}>Reset</button></div>
 }
 
-function Operations({ binding, rpcUrl, reset }: { binding: Binding; rpcUrl: string; reset: () => void }) {
+function Operations({ binding, rpcUrl, koraUrl, reset }: { binding: Binding; rpcUrl: string; koraUrl?: string; reset: () => void }) {
   const lazor = useWallet()
   const connection = useMemo(() => new Connection(rpcUrl, 'confirmed'), [rpcUrl])
   const payer = useMemo(() => new PublicKey(binding.feePayer), [binding.feePayer])
@@ -62,6 +66,10 @@ function Operations({ binding, rpcUrl, reset }: { binding: Binding; rpcUrl: stri
   const [source, setSource] = useState('')
   const [amount, setAmount] = useState('')
   const [route, setRoute] = useState('')
+  const [recipient, setRecipient] = useState('')
+  const [vaultAsset, setVaultAsset] = useState('sol')
+  const [vaultAmount, setVaultAmount] = useState('')
+  const [vaultSubmission, setVaultSubmission] = useState<{ signature: string; finalized: boolean }>()
   const [payload, setPayload] = useState('')
   const [tables, setTables] = useState('')
   const [authSignature, setAuthSignature] = useState('')
@@ -71,6 +79,7 @@ function Operations({ binding, rpcUrl, reset }: { binding: Binding; rpcUrl: stri
   const vault = lazor.vaultPubkey
   const wallet = lazor.smartWalletPubkey
   const eligible = binding.network === 'mainnet' && lazor.protocolVersion === 1 && !!vault && !!wallet
+  const devnet = binding.network === 'devnet'
   const disabled = !!busy || lazor.isConnecting || lazor.isSigning
 
   async function run(label: string, action: () => Promise<void>) {
@@ -91,11 +100,26 @@ function Operations({ binding, rpcUrl, reset }: { binding: Binding; rpcUrl: stri
     <section className="panel identity">
       <BindingBar binding={binding} reset={reset} disabled={disabled} />
       <div className="wallets">
-        <div><h2>Lazorkit vault</h2><p>{vault ? <>Protocol v{lazor.protocolVersion} <code>{vault.toBase58()}</code></> : 'Connect the passkey wallet that will receive test tokens.'}</p>
+        <div><h2>Lazorkit vault</h2><p>{vault ? <>Protocol v{lazor.protocolVersion} <code>{vault.toBase58()}</code></> : devnet ? 'Use a fresh passkey to create a v2 wallet through Altude; an existing passkey may only reconnect.' : 'Connect the passkey wallet that will receive test tokens.'}</p>
           <button className="secondary" disabled={disabled} onClick={() => run(vault ? 'Disconnecting…' : 'Opening passkey…', async () => {
-            if (vault) { await lazor.disconnect(); setPayload(''); setAuthSignature('') }
-            else await lazor.connect()
-          })}>{vault ? 'Disconnect Lazorkit' : 'Connect Lazorkit'}</button></div>
+            if (vault) { await lazor.disconnect(); setPayload(''); setAuthSignature(''); setVaultSubmission(undefined) }
+            else {
+              if (location.protocol !== 'https:') {
+                throw new Error('Open https://localhost:5000 with a trusted localhost certificate to use the embedded Lazorkit passkey portal.')
+              }
+              if (koraUrl) {
+                const response = await fetch(koraUrl, { method: 'POST',
+                  headers: { 'Content-Type': 'application/json', 'X-Altude-Demo': '1' },
+                  body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'getPayerSigner', params: [] }),
+                })
+                const data = await response.json()
+                if (!response.ok || data.result?.signer_address !== binding.feePayer) {
+                  throw new Error(data.Message ?? data.error?.message ?? 'Altude did not confirm the Devnet paymaster.')
+                }
+              }
+              await lazor.connect(devnet ? { feeMode: 'paymaster' } : undefined)
+            }
+          })}>{vault ? 'Disconnect Lazorkit' : devnet ? 'Create or connect passkey wallet' : 'Connect Lazorkit'}</button></div>
         <div><h2>Test signer</h2><p>{owner ? <code>{owner.toBase58()}</code> : 'Use a separate, low-balance Phantom wallet to own the test account and approve the send.'}</p>
           <button className="secondary" disabled={disabled} onClick={() => run('Opening Phantom…', async () => {
             const provider = window.phantom?.solana
@@ -108,7 +132,7 @@ function Operations({ binding, rpcUrl, reset }: { binding: Binding; rpcUrl: stri
     </section>
     <div className="feedback" aria-live="polite">{busy && <p>{busy}</p>}{error && <p className="error" role="alert">{error}</p>}</div>
     <div className="steps">
-      <section className="panel step"><span className="step-number">01</span><h2>Create account</h2><p>Altude sponsors rent for a new SPL token account. Your test signer owns it; Altude retains close authority.</p>
+      <section className="panel step"><span className="step-number">01</span><h2>Create a funding account (Phantom)</h2><p>Altude sponsors rent for a new SPL token account. Your test signer owns it; Altude retains close authority.</p>
         <label>Test mint <input value={mint} onChange={event => setMint(event.target.value)} disabled={disabled} placeholder="SPL Token mint address" /></label>
         <button disabled={disabled || !owner || !mint.trim()} onClick={() => run('Awaiting account approval…', async () => {
           if (!owner || !funding.current) return
@@ -125,7 +149,36 @@ function Operations({ binding, rpcUrl, reset }: { binding: Binding; rpcUrl: stri
             new PublicKey(source.trim()), new PublicKey(mint.trim()), vault, amount))
         })}>Approve and send</button>
       </section>
-      <section className="panel step swap"><span className="step-number">03</span><h2>Validate a swap</h2><p>This is a mainnet v1 probe. Altude should reject even a valid deferred swap before fee-payer signing or relay.</p>
+      {devnet && <section className="panel step"><span className="step-number">03</span><h2>Send from the vault</h2>
+        <p>Lazorkit authorizes the send with your passkey; Altude pays the fee.</p>
+        <label>Asset <select value={vaultAsset} disabled={disabled} onChange={event => setVaultAsset(event.target.value)}>
+          <option value="sol">Native SOL</option><option value="spl">SPL token</option>
+        </select></label>
+        {vaultAsset === 'spl' && <p>Use the test mint from step 01. The vault and recipient must already have associated token accounts for that mint.</p>}
+        <label>Amount in {vaultAsset === 'sol' ? 'SOL' : 'tokens'} <input value={vaultAmount} onChange={event => setVaultAmount(event.target.value)} disabled={disabled} inputMode="decimal" placeholder={vaultAsset === 'sol' ? '0.001' : '0.01'} /></label>
+        <label>Recipient wallet <input value={recipient} onChange={event => setRecipient(event.target.value)} disabled={disabled} placeholder="Recipient wallet address" /></label>
+        <button disabled={disabled || !vault || lazor.protocolVersion !== 2 || (vaultAsset === 'spl' && !mint.trim()) || !vaultAmount.trim() || !recipient.trim()} onClick={() => run('Awaiting passkey approval…', async () => {
+          if (!vault) return
+          setVaultSubmission(undefined)
+          const destination = new PublicKey(recipient.trim())
+          if (destination.equals(payer)) throw new Error('Choose a recipient other than Altude’s fee payer.')
+          const instruction = vaultAsset === 'sol' ? buildVaultSolTransfer(vault, destination, vaultAmount)
+            : await buildVaultTransfer(connection, vault, destination, new PublicKey(mint.trim()), vaultAmount)
+          let signature: string
+          try { signature = await lazor.signAndSendTransaction({ instructions: [instruction], transactionOptions: { txVersion: 'v0' } }) }
+          catch (reason) {
+            if (reason instanceof PaymasterError && reason.signature) setVaultSubmission({ signature: reason.signature, finalized: false })
+            throw reason
+          }
+          setVaultSubmission({ signature, finalized: false })
+          const result = await connection.getSignatureStatuses([signature], { searchTransactionHistory: true })
+          const status = result.value[0]
+          if (status?.err) throw new Error('Solana reports that the vault send failed.')
+          if (status?.confirmationStatus === 'finalized') setVaultSubmission({ signature, finalized: true })
+        })}>Approve vault send</button>
+        {vaultSubmission && <p><a href={explorer(vaultSubmission.signature, binding.network)} target="_blank" rel="noreferrer">Check vault send on Solana Explorer</a> · {vaultSubmission.finalized ? 'Finalized' : 'Finality not verified'}</p>}
+      </section>}
+      {!devnet && <section className="panel step swap"><span className="step-number">03</span><h2>Validate a swap</h2><p>This is a mainnet v1 probe. Altude should reject even a valid deferred swap before fee-payer signing or relay.</p>
         {!eligible && <p className="notice">Connect an existing Lazorkit v1 wallet with a mainnet Altude key to unlock this probe.</p>}
         <details><summary>Authorize a fresh Jupiter route</summary><p>Use your own reviewed Jupiter <code>swap-instructions</code> JSON. This passkey step submits the authorization through Lazorkit and may incur rent; it does not execute the swap.</p>
           <label>Jupiter swap-instructions JSON <textarea value={route} onChange={event => setRoute(event.target.value)} disabled={disabled || !eligible} rows={3} /></label>
@@ -145,7 +198,7 @@ function Operations({ binding, rpcUrl, reset }: { binding: Binding; rpcUrl: stri
           if (!eligible || !wallet) return
           await record('swap', await buildSwapProbe(connection, payer, wallet, payload.trim(), lookupKeys(tables)))
         })}>Send validation probe</button>
-      </section>
+      </section>}
     </div>
     <section className="panel activity" aria-label="Run results"><h2>Run results</h2>
       {!records.length ? <p>No transaction requests sent in this session.</p> : <ol aria-live="polite">{records.map(({ operation, outcome }, index) =>
