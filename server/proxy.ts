@@ -141,7 +141,7 @@ export function createDemoProxy(apiKey: string, upstream: typeof fetch = fetch) 
         let response: Response
         let text: string
         try {
-          response = await call(`${API}/api/paymaster/kora`, { method: 'POST', headers: {
+          response = await call(`${API}/api/kora`, { method: 'POST', headers: {
             'X-API-Key': apiKey, 'Content-Type': 'application/json',
           }, body: JSON.stringify(body) })
           if (response.status === 404) throw new ProxyError(404, 'Altude Devnet paymaster is disabled or this key is not enrolled.')

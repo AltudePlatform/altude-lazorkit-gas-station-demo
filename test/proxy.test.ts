@@ -24,8 +24,8 @@ test('local proxy binds writes, preserves rejection codes and keeps credentials 
       RpcEnvironment: network, RpcUrl: rpcUrl, Token: token, TokenExpiration: new Date(Date.now() + 60_000).toISOString() })
     if (url === rpcUrl) return Response.json({ jsonrpc: '2.0', id: 1, result: 123 })
     if (url.endsWith('/swap')) return Response.json({ Errors: [{ Code: 'lazorkit_fee_risk_unapproved' }] }, { status: 400 })
-    if (url.endsWith('/api/paymaster/kora') && unavailable) return new Response('<html>unavailable</html>', { status: 503 })
-    if (url.endsWith('/api/paymaster/kora')) return Response.json({ jsonrpc: '2.0', id: 1, result: {
+    if (url.endsWith('/api/kora') && unavailable) return new Response('<html>unavailable</html>', { status: 503 })
+    if (url.endsWith('/api/kora')) return Response.json({ jsonrpc: '2.0', id: 1, result: {
       signer_address: feePayer.toBase58(), payment_address: feePayer.toBase58(),
     } })
     return Response.json({ Signature: '2'.repeat(88), Status: 'Queued' })
@@ -75,7 +75,7 @@ test('local proxy binds writes, preserves rejection codes and keeps credentials 
     const discovered = await sdkRequest(paymaster, discovery)
     assert.equal(discovered.status, 200)
     assert.deepEqual((await discovered.json()).result, { signer_address: feePayer.toBase58(), payment_address: feePayer.toBase58() })
-    assert.equal(calls.at(-1)?.url, 'https://api.altude.so/api/paymaster/kora')
+    assert.equal(calls.at(-1)?.url, 'https://api.altude.so/api/kora')
     assert.equal(calls.at(-1)?.headers.get('X-API-Key'), apiKey)
     assert.deepEqual(calls.at(-1)?.body, discovery)
     unavailable = true
