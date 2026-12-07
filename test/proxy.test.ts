@@ -19,12 +19,14 @@ test('local proxy binds writes, preserves rejection codes and keeps credentials 
   const calls: Array<{ url: string; headers: Headers; body: Record<string, unknown> }> = []
   const upstream: typeof fetch = async (input, init) => {
     const url = String(input)
-    calls.push({ url, headers: new Headers(init?.headers), body: JSON.parse(String(init?.body ?? '{}')) })
+    const body = JSON.parse(String(init?.body ?? '{}'))
+    calls.push({ url, headers: new Headers(init?.headers), body })
     if (url.endsWith('/config')) return Response.json({ FeePayer: feePayer.toBase58(), SolanaClusterId: clusterId,
       RpcEnvironment: network, RpcUrl: rpcUrl, Token: token, TokenExpiration: new Date(Date.now() + 60_000).toISOString() })
     if (url === rpcUrl) return Response.json({ jsonrpc: '2.0', id: 1, result: 123 })
     if (url.endsWith('/swap')) return Response.json({ Errors: [{ Code: 'lazorkit_fee_risk_unapproved' }] }, { status: 400 })
     if (url.endsWith('/api/kora') && unavailable) return new Response('<html>unavailable</html>', { status: 503 })
+    if (url.endsWith('/api/kora') && !Object.hasOwn(body, 'id')) return new Response(null, { status: 204 })
     if (url.endsWith('/api/kora')) return Response.json({ jsonrpc: '2.0', id: 1, result: {
       signer_address: feePayer.toBase58(), payment_address: feePayer.toBase58(),
     } })
@@ -78,8 +80,13 @@ test('local proxy binds writes, preserves rejection codes and keeps credentials 
     assert.equal(calls.at(-1)?.url, 'https://api.altude.so/api/kora')
     assert.equal(calls.at(-1)?.headers.get('X-API-Key'), apiKey)
     assert.deepEqual(calls.at(-1)?.body, discovery)
+    const notification = { jsonrpc: '2.0', method: 'getBlockhash', params: [] }
+    const empty = await sdkRequest(paymaster, notification)
+    assert.equal(empty.status, 204)
+    assert.equal(await empty.text(), '')
+    assert.deepEqual(calls.at(-1)?.body, notification)
     unavailable = true
-    const failed = await sdkRequest(paymaster, { ...discovery, method: 'signAndSendTransaction' })
+    const failed = await sdkRequest(paymaster, { ...discovery, method: 'signAndSendTransaction', params: { transaction: 'AQ==' } })
     assert.equal(failed.status, 503)
     assert.match((await failed.json()).Message, /signAndSendTransaction.*HTTP 503.*outcome may be unknown/)
     clusterId = 9
