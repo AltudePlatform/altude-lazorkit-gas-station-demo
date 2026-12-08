@@ -17,6 +17,8 @@ For passkeys, open [https://localhost:5000](https://localhost:5000). Approve the
 
 Set `ALTUDE_API_KEY` in `.env.local` and restart Vite after editing. Devnet uses Gas Station via the local proxy. Use the portal that originally enrolled a returning passkey; the default is `https://portal.lazor.sh`. The separate Mainnet validation probe needs the provider URLs listed in `.env.example`. Don't expose the Vite server publicly or put the key in a `VITE_` variable. The proxy keeps the key and RPC JWT server-side and checks the cluster and fee payer before submission.
 
+The server proxy uses `AltudeKoraClient` from `@altude/gasstation` to send Lazorkit requests to `POST /api/kora`. The browser uses the Lazorkit SDK for passkey approval; it never receives your Altude API key.
+
 ## Sponsored Devnet passkey flow
 
 1. Create a dedicated Devnet key and ask Altude to enable Lazorkit sponsorship for it. Select **Connect production API** and verify that the displayed cluster is Devnet.

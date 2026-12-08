@@ -1,5 +1,6 @@
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { TLSSocket } from 'node:tls'
+import { AltudeKoraClient, isKoraRequest } from '@altude/gasstation'
 import { PublicKey } from '@solana/web3.js'
 import { assertUnsignedSwapProbe } from '../src/swap-wire'
 
@@ -11,7 +12,6 @@ const rpcMethods: Record<string, true> = {
   getProgramAccounts: true, getSignatureStatuses: true, getSignaturesForAddress: true, getSlot: true,
   getTokenAccountBalance: true, getTokenAccountsByOwner: true, getTransaction: true, isBlockhashValid: true, simulateTransaction: true,
 }
-const paymasterMethods = new Set(['getPayerSigner', 'getBlockhash', 'signAndSendTransaction'])
 const submission: Record<string, string> = {
   '/demo/create': '/api/Account/create/cluster-bound',
   '/demo/send': '/api/Transaction/send/cluster-bound',
@@ -62,6 +62,7 @@ function isLoopback(req: IncomingMessage) {
 }
 
 export function createDemoProxy(apiKey: string, upstream: typeof fetch = fetch) {
+  const kora = new AltudeKoraClient({ apiKey, fetch: upstream })
   async function call(url: string, init?: RequestInit) {
     return upstream(url, { ...init, redirect: 'error', signal: AbortSignal.timeout(15_000) })
   }
@@ -123,7 +124,7 @@ export function createDemoProxy(apiKey: string, upstream: typeof fetch = fetch) 
       }
       if (url.pathname === '/demo/kora' && req.method === 'POST') {
         const body = await jsonBody(req)
-        if (body?.jsonrpc !== '2.0' || !paymasterMethods.has(body.method)) {
+        if (!isKoraRequest(body)) {
           throw new ProxyError(400, 'Unsupported Lazorkit paymaster request.')
         }
         let binding: ClusterCredentials
@@ -141,9 +142,11 @@ export function createDemoProxy(apiKey: string, upstream: typeof fetch = fetch) 
         let response: Response
         let text: string
         try {
-          response = await call(`${API}/api/kora`, { method: 'POST', headers: {
-            'X-API-Key': apiKey, 'Content-Type': 'application/json',
-          }, body: JSON.stringify(body) })
+          response = await kora.request(body, AbortSignal.timeout(15_000))
+          if (response.status === 204) {
+            res.writeHead(204, { 'Cache-Control': 'no-store' })
+            return res.end()
+          }
           if (response.status === 404) throw new ProxyError(404, 'Altude Devnet paymaster is disabled or this key is not enrolled.')
           text = (await response.text()).replaceAll(apiKey, '[redacted]').replaceAll(binding.token, '[redacted]')
         } catch (error) {
